@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<!--
+  AUTO RESUME GENERATOR  (one file: HTML + CSS + JavaScript)
+  ------------------------------------------------------------
+  HOW TO USE IN VS CODE
+    1. Save this file as  resume-generator.html
+    2. Install the "Live Server" extension, right-click the file, choose "Open with Live Server"
+       (or simply double-click the file to open it in your browser).
+    3. Type your name, job title and degree -> click "Create resume".
+    4. Click any text on the resume to edit it. Press Ctrl+P -> "Save as PDF" to download.
+
+  HOW IT WORKS (big picture)
+    Your 3 inputs  ->  match job title to a ROLE profile  ->  match degree to a DEGREE profile
+                   ->  buildResume() combines everything into one data object
+                   ->  renderResume() turns that object into HTML.
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto Resume Generator</title>
+
+<style>
+  /* ---------- 1. COLOURS & FONTS (change these to restyle everything) ---------- */
+  :root {
+    --ink: #1b2a41;      /* main text */
+    --muted: #5c677d;    /* secondary text */
+    --accent: #0f6b6b;   /* headings, buttons */
+    --page: #e9eef0;     /* background behind the paper */
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font-family: "Segoe UI", Arial, sans-serif; }
+
+  /* ---------- 2. INPUT FORM (hidden when printing) ---------- */
+  .controls { max-width: 820px; margin: 24px auto 0; padding: 0 16px; }
+  .controls h1 { font: 700 24px Georgia, serif; margin: 0 0 12px; }
+  .fields { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+  input { padding: 10px 12px; font-size: 15px; border: 1px solid #b8c4c8; border-radius: 6px; }
+  input:focus, button:focus-visible { outline: 3px solid #7cc6c6; outline-offset: 1px; }
+  button { padding: 10px 16px; font-size: 15px; cursor: pointer; border-radius: 6px;
+           border: 1px solid var(--accent); background: var(--accent); color: #fff; }
+  button.ghost { background: #fff; color: var(--accent); }
+  button:hover { filter: brightness(1.12); }
+  .note { font-size: 13px; color: var(--muted); margin: 10px 0 0; }
+  .error { color: #b00020; font-size: 14px; min-height: 20px; margin: 8px 0 0; }
+
+  /* ---------- 3. THE RESUME "PAPER" ---------- */
+  #resume { max-width: 820px; min-height: 320px; margin: 12px auto 40px; padding: 44px 52px;
+            background: #fff; line-height: 1.5; font-size: 14.5px;
+            box-shadow: 0 1px 8px rgba(27,42,65,.15); }
+  #resume .empty { color: var(--muted); text-align: center; padding-top: 90px; }
+  #resume h1 { font: 700 34px Georgia, serif; margin: 0; }
+  #resume .job-title { font-size: 17px; color: var(--accent); margin: 2px 0 6px; }
+  #resume .contact { color: var(--muted); font-size: 13.5px; }
+  #resume h2 { font: 700 17px Georgia, serif; color: var(--accent); margin: 22px 0 8px;
+               padding-bottom: 4px; border-bottom: 1.5px solid var(--accent); }
+  #resume .row { display: flex; justify-content: space-between; gap: 12px; }
+  #resume .row span, #resume .muted { color: var(--muted); }
+  #resume .item { margin-bottom: 12px; }
+  #resume ul { margin: 4px 0 0; padding-left: 20px; }
+  #resume .skills { display: flex; flex-wrap: wrap; gap: 6px; }
+  #resume .skills span { background: #e3f1f1; padding: 3px 10px; border-radius: 4px; font-size: 13px; }
+  #resume:hover { outline: 1px dashed #9bb; }   /* hint: the text is editable */
+
+  /* ---------- 4. PRINT RULES: hide the form, remove shadow, fill the page ---------- */
+  @media print {
+    body { background: #fff; }
+    .controls { display: none; }
+    #resume { box-shadow: none; margin: 0; padding: 0; max-width: none; outline: none !important; }
+  }
+</style>
+</head>
+
+<body>
+<div class="controls">
+  <h1>Auto resume generator</h1>
+  <!-- A plain <div>, not a <form>: forms are blocked in some previews, which made the button do nothing -->
+  <div class="fields">
+    <input id="name"   placeholder="Full name (e.g. Riya Sharma)">
+    <input id="title"  placeholder="Job title (e.g. QA Automation Engineer)">
+    <input id="degree" placeholder="Degree (e.g. B.Tech in Computer Science)">
+    <button type="button" id="create-btn">Create resume</button>
+    <button type="button" class="ghost" id="print-btn">Save as PDF / Print</button>
+  </div>
+  <p class="error" id="error"></p>
+  <p class="note">
+    Everything except your name, title and degree is a sample draft: company, university,
+    contact details, projects and certificates are placeholders. Click any text on the
+    resume and replace it with your real information before sharing.
+  </p>
+</div>
+
+<!-- contenteditable lets you click and type directly on the resume -->
+<div id="resume" contenteditable="true">
+  <p class="empty">Enter your name, job title and degree above to see your resume.</p>
+</div>
+
+<script>
+/* ==========================================================================
+   SECTION A: SMALL HELPER FUNCTIONS
+   ========================================================================== */
+
+// Shortcut so we can write $("name") instead of document.getElementById("name")
+const $ = (id) => document.getElementById(id);
+
+// SECURITY: user text is inserted into HTML, so special characters must be escaped.
+// Without this, typing "<b>" or a script tag into the form could break the page.
+const esc = (text) =>
+  String(text).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+/* ==========================================================================
+   SECTION B: ROLE PROFILES  (the "knowledge base" for job titles)
+   --------------------------------------------------------------------------
+   Each profile has:
+     match    - a regular expression tested against the job title you type
+     tech     - true -> show a GitHub link in the contact line
+     focus    - a phrase used inside the summary sentence
+     skills   - 8 skills shown in the Skills section
+     bullets  - 4 achievement lines used under each job
+     projects - 2 sample projects
+     certs    - 2 sample certificates
+   The FIRST profile that matches wins, so more specific roles come first.
+   TO ADD A NEW ROLE: copy one block, change the values, and paste it above GENERIC.
+   ========================================================================== */
+const ROLE_PROFILES = [
+  { match: /\bqa\b|test|quality/i, tech: true,
+    focus: "test automation and quality assurance for web and API applications",
+    skills: ["Manual & automation testing", "Selenium", "API testing (Postman)", "Test case design",
+             "Bug tracking (Jira)", "SQL", "CI/CD basics", "Agile / Scrum"],
+    bullets: ["Designed and executed test plans that caught defects before they reached production.",
+              "Built automated regression suites that cut manual testing effort for every release.",
+              "Validated REST APIs and database changes, and documented clear bug reports for developers.",
+              "Worked with developers and product owners in agile sprints to keep releases on schedule."],
+    projects: [{ n: "E-commerce test suite", d: "Automated regression tests covering login, cart and checkout flows." },
+               { n: "API validation framework", d: "Reusable, data-driven API tests with readable reports." }],
+    certs: ["ISTQB Foundation Level", "Selenium WebDriver course"] },
+
+  { match: /devops|\bsre\b|reliab|cloud|infrastructure/i, tech: true,
+    focus: "CI/CD pipelines, cloud infrastructure and system reliability",
+    skills: ["Linux", "Docker", "Kubernetes", "CI/CD (GitHub Actions, Jenkins)", "AWS",
+             "Terraform", "Monitoring (Prometheus, Grafana)", "Python / Bash"],
+    bullets: ["Built and maintained CI/CD pipelines that made deployments faster and repeatable.",
+              "Managed cloud infrastructure as code, improving consistency across environments.",
+              "Set up monitoring and alerting to detect incidents early and reduce downtime.",
+              "Led incident reviews and automated repetitive operational work."],
+    projects: [{ n: "Automated deployment pipeline", d: "Build, test and deploy workflow using GitHub Actions and AWS." },
+               { n: "Monitoring dashboard", d: "Metrics and alerts for service health using Prometheus and Grafana." }],
+    certs: ["AWS Cloud Practitioner", "Certified Kubernetes Administrator (CKA)"] },
+
+  { match: /data|analyst|machine learning|\bml\b|\bai\b/i, tech: true,
+    focus: "turning data into insights using analysis, visualisation and machine learning",
+    skills: ["Python", "SQL", "Pandas & NumPy", "Power BI / Tableau", "Statistics",
+             "Machine learning basics", "Advanced Excel", "Data cleaning"],
+    bullets: ["Cleaned and analysed large datasets to uncover trends that guided business decisions.",
+              "Built dashboards and reports used by managers to track key metrics.",
+              "Developed and evaluated predictive models to support forecasting.",
+              "Presented findings to non-technical stakeholders in clear, simple language."],
+    projects: [{ n: "Sales analytics dashboard", d: "Interactive dashboard showing revenue trends and top products." },
+               { n: "Customer churn predictor", d: "Machine learning model that flags customers likely to leave." }],
+    certs: ["Google Data Analytics Certificate", "Python for Data Science course"] },
+
+  { match: /design|\bui\b|\bux\b|graphic|creative/i, tech: false,
+    focus: "creating clear, user-friendly and visually consistent designs",
+    skills: ["Figma", "Adobe Photoshop & Illustrator", "Wireframing & prototyping", "Typography & colour",
+             "User research", "Design systems", "Responsive design", "Visual storytelling"],
+    bullets: ["Designed interfaces and visual assets that matched brand and user needs.",
+              "Created wireframes and prototypes and tested them with real users.",
+              "Maintained a design system so teams could build consistently and faster.",
+              "Worked closely with developers to see designs through to launch."],
+    projects: [{ n: "Mobile app redesign", d: "Simplified onboarding and navigation based on user feedback." },
+               { n: "Brand identity kit", d: "Logo, colour palette and social media templates for a small business." }],
+    certs: ["Google UX Design Certificate", "Figma advanced course"] },
+
+  { match: /market|seo|content|social|brand|copywrit/i, tech: false,
+    focus: "growing audiences through content, search and social media campaigns",
+    skills: ["SEO", "Content strategy", "Social media marketing", "Google Analytics",
+             "Email campaigns", "Copywriting", "Paid ads (Google / Meta)", "Brand strategy"],
+    bullets: ["Planned and ran campaigns that increased website traffic and engagement.",
+              "Wrote content and ad copy tailored to each audience and channel.",
+              "Tracked performance in analytics tools and adjusted campaigns using the results.",
+              "Coordinated with design and sales teams to keep messaging consistent."],
+    projects: [{ n: "Content calendar", d: "Three-month plan across blog, email and social channels." },
+               { n: "SEO audit", d: "Keyword research and on-page fixes for a small business site." }],
+    certs: ["Google Analytics Certification", "HubSpot Content Marketing"] },
+
+  { match: /account|financ|audit|tax|banking/i, tech: false,
+    focus: "accurate financial reporting, budgeting and compliance",
+    skills: ["Financial reporting", "Tally / QuickBooks", "Advanced Excel", "Taxation & GST",
+             "Budgeting & forecasting", "Auditing", "Reconciliation", "Financial analysis"],
+    bullets: ["Prepared monthly and annual financial statements with high accuracy.",
+              "Reconciled accounts and resolved discrepancies promptly.",
+              "Supported audits and tax filings, ensuring compliance with regulations.",
+              "Built budgets and forecasts that helped management plan spending."],
+    projects: [{ n: "Budget tracker", d: "Excel model comparing planned and actual spending by department." },
+               { n: "Expense audit", d: "Reviewed expense records and identified process improvements." }],
+    certs: ["Tally Professional", "Advanced Excel for Finance"] },
+
+  { match: /\bhr\b|human resource|recruit|talent|people/i, tech: false,
+    focus: "hiring, onboarding and building a positive workplace culture",
+    skills: ["Talent acquisition", "Onboarding", "Payroll basics", "Performance management",
+             "HR policies & compliance", "Employee engagement", "ATS tools", "Communication"],
+    bullets: ["Managed end-to-end recruitment, from sourcing to offer.",
+              "Ran onboarding programmes that helped new hires settle in quickly.",
+              "Maintained HR records and ensured policies met compliance requirements.",
+              "Organised engagement activities that improved team morale."],
+    projects: [{ n: "Onboarding handbook", d: "Step-by-step guide for new joiners across departments." },
+               { n: "Hiring tracker", d: "Dashboard to follow candidates through each interview stage." }],
+    certs: ["SHRM / HRCI foundation course", "Talent Acquisition certificate"] },
+
+  { match: /software|develop|program|engineer|full.?stack|front.?end|back.?end|web|coder/i, tech: true,
+    focus: "building reliable, scalable web and software applications",
+    skills: ["JavaScript", "Python", "HTML & CSS", "REST APIs", "SQL", "Git & GitHub",
+             "Data structures & algorithms", "Problem solving"],
+    bullets: ["Designed, built and maintained features for applications used by real customers.",
+              "Wrote clean, tested and reusable code and took part in regular code reviews.",
+              "Built and consumed REST APIs and tuned database queries to improve speed.",
+              "Collaborated with designers, testers and product owners in agile sprints."],
+    projects: [{ n: "Task manager web app", d: "Full-stack app with login, CRUD features and a REST API." },
+               { n: "Weather dashboard", d: "Fetches live data from a public API and shows a 5-day forecast." }],
+    certs: ["Meta / Google developer certificate", "Responsive web design course"] },
+
+  // GENERIC: used when no other profile matches your job title.
+  { match: /.*/, tech: false,
+    focus: "delivering quality work, solving problems and supporting team goals",
+    skills: ["Communication", "Teamwork", "Problem solving", "Time management",
+             "MS Office", "Research & analysis", "Leadership", "Adaptability"],
+    bullets: ["Delivered projects on time while maintaining high quality standards.",
+              "Collaborated with colleagues across teams to meet shared goals.",
+              "Identified problems early and proposed practical solutions.",
+              "Documented processes so work could be repeated and improved."],
+    projects: [{ n: "Process improvement project", d: "Streamlined a recurring task and reduced the time it took." },
+               { n: "Team training session", d: "Prepared and delivered a short training for new team members." }],
+    certs: ["Professional communication course", "MS Office specialist"] }
+];
+
+/* ==========================================================================
+   SECTION C: DEGREE PROFILES
+   --------------------------------------------------------------------------
+     level   - decides how much work experience we assume
+     years   - normal length of the course (used to work out study dates)
+     courses - sample subjects (shown only if you did NOT type "in <field>")
+   Master's degrees are listed first so "M.Sc" is never mistaken for "B.Sc".
+   ========================================================================== */
+const DEGREE_PROFILES = [
+  { match: /ph\.?d|doctor/i,                          level: "Doctorate", years: 4,
+    courses: ["Research methodology", "Advanced seminars", "Thesis writing"] },
+  { match: /\bmca\b|master of computer/i,             level: "Master",    years: 2,
+    courses: ["Advanced algorithms", "Cloud computing", "Software engineering", "Machine learning"] },
+  { match: /\bm\.?\s?tech\b|\bm\.?e\b|master of (technology|engineering)/i, level: "Master", years: 2,
+    courses: ["Advanced systems", "Research methods", "Project / thesis work"] },
+  { match: /\bmba\b|master of business/i,             level: "Master",    years: 2,
+    courses: ["Strategic management", "Marketing", "Financial management", "Operations"] },
+  { match: /\bm\.?\s?sc\b|master of science/i,        level: "Master",    years: 2,
+    courses: ["Advanced theory", "Research methods", "Dissertation"] },
+  { match: /\bbca\b|bachelor of computer/i,           level: "Bachelor",  years: 3,
+    courses: ["Programming in C/Java", "Database management", "Web technologies", "Data structures"] },
+  { match: /\bb\.?\s?tech\b|\bb\.?e\b|bachelor of (technology|engineering)/i, level: "Bachelor", years: 4,
+    courses: ["Data structures", "Database systems", "Operating systems", "Computer networks"] },
+  { match: /\bb\.?\s?com\b|bachelor of commerce/i,    level: "Bachelor",  years: 3,
+    courses: ["Accounting", "Business law", "Economics", "Taxation"] },
+  { match: /\bb\.?\s?sc\b|bachelor of science/i,      level: "Bachelor",  years: 3,
+    courses: ["Core science subjects", "Laboratory work", "Statistics"] },
+  { match: /\bb\.?\s?a\b|bachelor of arts/i,          level: "Bachelor",  years: 3,
+    courses: ["Communication", "Research writing", "Social sciences"] },
+  { match: /diploma/i,                                level: "Diploma",   years: 3,
+    courses: ["Practical training", "Core technical subjects", "Workshop projects"] }
+];
+// Used when the degree text matches nothing above
+const FALLBACK_DEGREE = { level: "Degree", years: 3, courses: null };
+
+/* ==========================================================================
+   SECTION D: buildResume()  -  combine the 3 inputs into one data object
+   ========================================================================== */
+function buildResume(name, title, degreeText) {
+  // 1. Find the best profiles (the last ROLE profile matches anything, so find() never fails)
+  const role = ROLE_PROFILES.find((r) => r.match.test(title));
+  const deg  = DEGREE_PROFILES.find((d) => d.match.test(degreeText)) || FALLBACK_DEGREE;
+  const now  = new Date().getFullYear();
+
+  // 2. Guess years of experience: start from the degree level, then adjust using words in the title
+  let years = { Bachelor: 2, Master: 3, Diploma: 1, Doctorate: 4, Degree: 2 }[deg.level];
+  if (/senior|lead|principal|head|manager|architect|director/i.test(title)) years = 8;
+  else if (/intern|trainee|fresher/i.test(title)) years = 0;
+  else if (/junior|associate|\bjr\b/i.test(title)) years = 1;
+
+  // 3. Title without level words, used for the earlier / intern roles ("Senior QA Engineer" -> "QA Engineer")
+  const baseTitle = title.replace(/\b(senior|junior|lead|principal|associate|intern|trainee|fresher)\b/gi, "")
+                         .replace(/\s+/g, " ").trim() || title;
+
+  // 4. Work history. Fresher -> one internship. 4+ years -> current role plus an earlier junior role.
+  const jobs = [];
+  if (years === 0) {
+    jobs.push({ role: baseTitle + " intern", from: now - 1, to: now, bullets: role.bullets.slice(0, 3) });
+  } else {
+    const moved = years >= 4 ? now - Math.ceil(years / 2) : now - years; // year they started the current role
+    jobs.push({ role: title, from: moved, to: "Present", bullets: role.bullets.slice(0, 4) });
+    if (years >= 4) {
+      jobs.push({ role: "Junior " + baseTitle, from: now - years, to: moved, bullets: role.bullets.slice(1, 4) });
+    }
+  }
+
+  // 5. Education dates (graduation year = this year minus years of experience)
+  const gradYear = now - years;
+  const fieldMatch = degreeText.match(/\bin\s+(.+)$/i);   // "B.Tech in Civil" -> custom field present
+  const courses = fieldMatch ? null : deg.courses;        // skip sample subjects if the field is custom
+
+  // 6. Contact details built from the name (all placeholders)
+  const slug = name.toLowerCase().replace(/[^a-z\s]/g, "").trim().split(/\s+/).join(".");
+  const contact = ["+00 00000 00000", `${slug}@example.com`, `linkedin.com/in/${slug}`];
+  if (role.tech) contact.push(`github.com/${slug.replace(/\./g, "")}`);
+
+  // 7. Summary sentence
+  const summary = years === 0
+    ? `Motivated ${title} fresher with a ${degreeText} and hands-on project experience. Eager to apply my skills in ${role.focus}, learn quickly and contribute to a collaborative team.`
+    : `${title} with ${years}+ years of experience in ${role.focus}. Holds a ${degreeText} and brings strong skills in ${role.skills.slice(0, 3).join(", ")}. Known for clear communication, ownership and delivering quality work on time.`;
+
+  return { name, title, degree: degreeText, summary, contact, jobs, courses,
+           skills: role.skills, projects: role.projects, certs: role.certs,
+           eduFrom: gradYear - deg.years, eduTo: gradYear };
+}
+
+/* ==========================================================================
+   SECTION E: renderResume()  -  turn the data object into HTML
+   ========================================================================== */
+function renderResume(d) {
+  const jobsHtml = d.jobs.map((j) => `
+    <div class="item">
+      <div class="row"><strong>${esc(j.role)}</strong><span>${j.from} – ${j.to}</span></div>
+      <div class="muted">[Company name], [City]</div>
+      <ul>${j.bullets.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>
+    </div>`).join("");
+
+  return `
+    <h1>${esc(d.name)}</h1>
+    <div class="job-title">${esc(d.title)}</div>
+    <div class="contact">${d.contact.map(esc).join("  |  ")}</div>
+
+    <h2>Summary</h2>
+    <p>${esc(d.summary)}</p>
+
+    <h2>Skills</h2>
+    <div class="skills">${d.skills.map((s) => `<span>${esc(s)}</span>`).join("")}</div>
+
+    <h2>Experience</h2>
+    ${jobsHtml}
+
+    <h2>Projects</h2>
+    <ul>${d.projects.map((p) => `<li><strong>${esc(p.n)}</strong> – ${esc(p.d)}</li>`).join("")}</ul>
+
+    <h2>Education</h2>
+    <div class="item">
+      <div class="row"><strong>${esc(d.degree)}</strong><span>${d.eduFrom} – ${d.eduTo}</span></div>
+      <div class="muted">[University name], [City]</div>
+      ${d.courses ? `<p>Key subjects: ${esc(d.courses.join(", "))}</p>` : ""}
+    </div>
+
+    <h2>Certifications</h2>
+    <ul>${d.certs.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>`;
+}
+
+/* ==========================================================================
+   SECTION F: CONNECT THE PAGE (create button + Enter key + print button)
+   ========================================================================== */
+function createResume() {
+  const name = $("name").value.trim();
+  const title = $("title").value.trim();
+  const degree = $("degree").value.trim();
+
+  if (!name || !title || !degree) {             // basic validation
+    $("error").textContent = "Fill in your name, job title and degree.";
+    return;
+  }
+  $("error").textContent = "";
+  $("resume").innerHTML = renderResume(buildResume(name, title, degree));
+}
+
+// Run createResume() when the button is clicked...
+$("create-btn").addEventListener("click", createResume);
+
+// ...or when Enter is pressed inside any of the three text boxes
+["name", "title", "degree"].forEach((id) =>
+  $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") createResume(); }));
+
+// window.print() opens the print dialog; choose "Save as PDF" as the printer
+$("print-btn").addEventListener("click", () => window.print());
+</script>
+</body>
+</html>x
